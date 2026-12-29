@@ -57,7 +57,7 @@ class ValidationMetrics:
     fpr: float = 0.0
 
 
-def _compute_hour_conditioned_baseline(df: pd.DataFrame, window_days: int = 28) -> pd.DataFrame:
+def _compute_hour_conditioned_baseline(df: pd.DataFrame, window_days: int = 15) -> pd.DataFrame:
     out = df.copy()
     n = len(out)
 
@@ -65,40 +65,22 @@ def _compute_hour_conditioned_baseline(df: pd.DataFrame, window_days: int = 28) 
     sigma = np.zeros(n, dtype=float)
     p90_hour = np.zeros(n, dtype=float)
 
-    thermal_col = "sensacion_termica_c" if "sensacion_termica_c" in out.columns else "temperatura_c"
-    threshold_c = 29.0 if thermal_col == "sensacion_termica_c" else 27.5
-    cool_excess = np.maximum(0.0, out[thermal_col].to_numpy() - threshold_c)
-
-    for (_, _), grp_idx in out.groupby(["hour", "is_non_working"]).groups.items():
+    group_col = "is_weekend" if "is_weekend" in out.columns else "is_non_working"
+    for (_, _), grp_idx in out.groupby(["hour", group_col]).groups.items():
         idx = np.sort(grp_idx.to_numpy())
         vals = out.loc[idx, "kwh"].to_numpy()
-        temp_x = cool_excess[idx]
+        s = pd.Series(vals)
 
-        slope = 0.0
-        if len(vals) >= 24 and np.std(temp_x) > 0.2:
-            p10, p90 = np.percentile(vals, [10, 90])
-            inliers = (vals >= p10) & (vals <= p90)
-            if inliers.sum() >= 12 and np.std(temp_x[inliers]) > 0.15:
-                cov = np.cov(temp_x[inliers], vals[inliers])[0, 1]
-                var = np.var(temp_x[inliers])
-                slope = float(max(0.0, cov / max(var, 1e-6)))
-
-        vals_temp_adj = vals - slope * temp_x
-        s = pd.Series(vals_temp_adj)
-
-        roll_med = s.rolling(window=window_days, min_periods=5, center=True).median()
-        global_med = float(np.median(vals_temp_adj))
-        roll_med = roll_med.fillna(global_med)
-
-        exp_vals = np.maximum(0.1, roll_med.to_numpy() + slope * temp_x)
+        global_med = float(np.median(vals))
+        roll_med = s.rolling(window=window_days, min_periods=3, center=False).median().fillna(global_med)
+        exp_vals = np.maximum(0.1, roll_med.to_numpy())
 
         resid = pd.Series(vals - exp_vals)
-        roll_mad = resid.abs().rolling(window=window_days, min_periods=5, center=True).median()
-        global_mad = float(np.median(np.abs(vals - exp_vals)))
-        roll_sigma = 1.4826 * roll_mad.fillna(global_mad)
+        global_std = float(np.std(vals - exp_vals))
+        roll_std = resid.rolling(window=window_days, min_periods=3, center=False).std().fillna(global_std)
 
         min_sigma = np.maximum(0.035 * exp_vals, 0.08)
-        robust_sigma = np.maximum(roll_sigma.to_numpy(), min_sigma)
+        robust_sigma = np.maximum(roll_std.to_numpy(), min_sigma)
 
         expected[idx] = exp_vals
         sigma[idx] = robust_sigma
@@ -128,7 +110,7 @@ def _classify_severity(df: pd.DataFrame) -> pd.Series:
         ((z >= 2.0) & (z < 3.0))
         | (is_peak & (df["kwh"] > df["p90_hour_kwh"]) & (z >= 1.5))
     )
-    cond_leve = above_expected & (~cond_critica) & (~cond_moderada) & if_flag & (z >= 1.5) & (z < 3.0)
+    cond_leve = above_expected & (~cond_critica) & (~cond_moderada) & (z >= 1.5)
 
     severity = np.select(
         [cond_critica, cond_moderada, cond_leve],
@@ -140,7 +122,7 @@ def _classify_severity(df: pd.DataFrame) -> pd.Series:
 
 def run_anomaly_detection(
     df_etl: pd.DataFrame,
-    contamination: float = 0.05,
+    contamination: float = 0.055,
     n_estimators: int = 150,
     model_path: str | Path | None = None,
     random_state: int = 42,

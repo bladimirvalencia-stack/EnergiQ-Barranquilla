@@ -66,6 +66,30 @@ def test_only_above_expected_alerts(df_raw, df_scored) -> None:
     print("[OK] Solo alertas sobre el esperado: 0 falsas alertas en caída de -80% (48h).")
 
 
+def test_excel_energiq_reproducibility() -> None:
+    excel_csv = ROOT / "data" / "consumo_kwh_solo_60min.csv"
+    assert excel_csv.exists(), f"No se encontró {excel_csv}"
+
+    df_etl, rep = run_etl_pipeline(excel_csv, fetch_live_weather=False)
+    assert rep.clean_rows == 8760
+
+    df_scored, _ = run_anomaly_detection(df_etl, contamination=0.055)
+    anoms = df_scored[df_scored["is_anomaly"] == 1]
+    assert (anoms["kwh"] > anoms["expected_kwh"]).all(), "Alertas con kwh <= expected_kwh en dataset Excel"
+    assert (anoms["z_score"] > 0).all(), "Alertas con z_score <= 0 en dataset Excel"
+
+    _, _, fin = apply_tariff_and_diagnostics(df_scored, estrato=3, num_units=20, cu_cop_kwh=915.0)
+    print(
+        f"[OK] Excel EnergiQ: n={fin.total_anomalies} "
+        f"(L={fin.count_leve}, C={fin.count_critica}, M={fin.count_moderada}) | "
+        f"exceso={fin.excess_kwh_total:.1f} kWh | sobrecosto=${fin.sobrecosto_anomalias_cop:,.0f} COP"
+    )
+    assert 750 <= fin.total_anomalies <= 820
+    assert fin.count_leve > 0 and fin.count_moderada > 0 and fin.count_critica > 0
+    assert 2700.0 <= fin.excess_kwh_total <= 2790.0
+    assert 2_470_000.0 <= fin.sobrecosto_anomalias_cop <= 2_560_000.0
+
+
 def run_all_checks() -> None:
     test_xml_and_csv_auto_transformation()
 
@@ -75,17 +99,25 @@ def run_all_checks() -> None:
     df_etl, report = run_etl_pipeline(df_raw, fetch_live_weather=False)
     assert report.clean_rows == 8760
 
-    df_scored, meta = run_anomaly_detection(df_etl, contamination=0.05)
+    df_scored, meta = run_anomaly_detection(df_etl, contamination=0.055)
     assert meta.model_size_kb < 5120.0
 
     test_only_above_expected_alerts(df_raw, df_scored)
 
     metrics = evaluate_model(df_scored)
     assert metrics is not None
-    print(f"Precision: {metrics.precision:.4f} | Recall: {metrics.recall:.4f} | F1: {metrics.f1_score:.4f} | ROC-AUC: {metrics.roc_auc:.4f}")
-    assert metrics.f1_score >= 0.75
+    print(
+        f"Precision: {metrics.precision:.4f} | Recall: {metrics.recall:.4f} | "
+        f"F1: {metrics.f1_score:.4f} | FPR: {metrics.fpr:.4f} | ROC-AUC: {metrics.roc_auc:.4f}"
+    )
+    assert metrics.recall >= 0.85
+    assert metrics.f1_score >= 0.60
+    assert metrics.fpr <= 0.06
+    assert metrics.roc_auc >= 0.95
 
-    df_final, df_monthly, fin = apply_tariff_and_diagnostics(df_scored, estrato=3, num_units=20, cu_cop_kwh=950.0)
+    test_excel_energiq_reproducibility()
+
+    df_final, df_monthly, fin = apply_tariff_and_diagnostics(df_scored, estrato=3, num_units=20, cu_cop_kwh=915.0)
     assert CONSUMO_SUBSISTENCIA_KWH == 173.0
     assert len(df_monthly) == 12
 

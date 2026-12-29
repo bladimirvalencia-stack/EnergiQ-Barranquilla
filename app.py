@@ -413,6 +413,11 @@ def _sample_xml_bytes() -> bytes:
 
 
 @st.cache_data(show_spinner=False)
+def _load_excel_energiq_data() -> pd.DataFrame:
+    return pd.read_csv(Path(__file__).resolve().parent / "data" / "consumo_kwh_solo_60min.csv")
+
+
+@st.cache_data(show_spinner=False)
 def _load_calibrated_data() -> pd.DataFrame:
     df, _ = get_or_create_calibrated_dataset(base_dir=Path(__file__).resolve().parent)
     return df
@@ -425,6 +430,7 @@ def _load_forecast_7d() -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def _execute_full_pipeline_from_bytes(
+    dataset_key: str,
     raw_bytes: bytes | None,
     filename: str | None,
     contamination: float,
@@ -433,7 +439,10 @@ def _execute_full_pipeline_from_bytes(
     cu_cop: float,
     fetch_live_weather: bool,
 ):
-    if raw_bytes is None:
+    if dataset_key == "excel_energiq":
+        source = _load_excel_energiq_data()
+        fname = "consumo_kwh_solo_60min.csv"
+    elif dataset_key == "calibrated":
         source = _load_calibrated_data()
         fname = None
     else:
@@ -518,7 +527,11 @@ with st.sidebar:
     st.markdown("### ⚡ Configuración de Auditoría")
     data_mode = st.radio(
         "Fuente de telemetría horaria",
-        options=["Dataset Calibrado Barranquilla (365 días)", "Subir telemetría (.XML / .CSV / .XLSX)"],
+        options=[
+            "Datos Excel EnergiQ Barranquilla (8.760 h)",
+            "Subir telemetría (.XML / .CSV / .XLSX)",
+            "Dataset Calibrado con Etiquetas (365 días)",
+        ],
         index=0,
     )
 
@@ -543,7 +556,7 @@ with st.sidebar:
 
     st.divider()
     st.markdown("#### 🤖 Motor de IA y Clima Automático")
-    contamination = st.slider("Sensibilidad Isolation Forest (contaminación)", min_value=0.01, max_value=0.15, value=0.05, step=0.01, format="%.2f")
+    contamination = st.slider("Sensibilidad Isolation Forest (contaminación)", min_value=0.01, max_value=0.15, value=0.055, step=0.005, format="%.3f")
     fetch_live_weather = st.toggle("Clima histórico/proyección en vivo (Barranquilla)", value=True)
     st.caption(f"📍 Estación Barranquilla (IDEAM Ernesto Cortissoz)\n\n📏 Tope Subsistencia: **{CONSUMO_SUBSISTENCIA_KWH:.0f} kWh/mes** por unidad.")
 
@@ -568,14 +581,20 @@ raw_bytes = None
 fname = None
 if data_mode == "Subir telemetría (.XML / .CSV / .XLSX)":
     if uploaded_file is None:
-        st.info("Sube un archivo `.xml`, `.csv` o `.xlsx` en el panel izquierdo o selecciona **Dataset Calibrado Barranquilla (365 días)**.")
+        st.info("Sube un archivo `.xml`, `.csv` o `.xlsx` en el panel izquierdo o selecciona **Datos Excel EnergiQ Barranquilla (8.760 h)**.")
         st.stop()
+    dataset_key = "upload"
     raw_bytes = uploaded_file.getvalue()
     fname = uploaded_file.name
+elif data_mode == "Datos Excel EnergiQ Barranquilla (8.760 h)":
+    dataset_key = "excel_energiq"
+else:
+    dataset_key = "calibrated"
 
 with st.spinner("Transformando telemetría, asociando clima automático de Barranquilla, calendario Colombia e inferencia IA..."):
     try:
         df_full, df_monthly, fin_summary, etl_report, model_meta, val_metrics = _execute_full_pipeline_from_bytes(
+            dataset_key=dataset_key,
             raw_bytes=raw_bytes, filename=fname, contamination=contamination,
             estrato=estrato, num_units=int(num_units), cu_cop=float(cu_cop),
             fetch_live_weather=fetch_live_weather,
@@ -652,12 +671,19 @@ with tab1:
         .agg(
             alertas=("is_anomaly", "sum"),
             diversidad=("severidad", lambda s: int(s[s != "Normal"].nunique())),
+            has_ov_crit=("severidad", lambda s: int(((s == "Crítica") & (df_view_dates.loc[s.index, "is_overnight"] == 1)).any())),
+            has_pk_mod=("severidad", lambda s: int(((s == "Moderada") & (df_view_dates.loc[s.index, "is_peak_hour"] == 1)).any())),
         )
         .reset_index()
     )
+    day_stats["clean_dist"] = (day_stats["alertas"] - 4).abs()
+    day_stats["ideal_3"] = ((day_stats["diversidad"] == 3) & (day_stats["has_ov_crit"] == 1) & (day_stats["has_pk_mod"] == 1)).astype(int)
     available_days = sorted(day_stats["_date_only"].tolist())
     day_alert_map = dict(zip(day_stats["_date_only"], day_stats["alertas"]))
-    best_day_row = day_stats.sort_values(by=["diversidad", "alertas", "_date_only"], ascending=[False, False, True]).iloc[0]
+    best_day_row = day_stats.sort_values(
+        by=["ideal_3", "diversidad", "has_ov_crit", "has_pk_mod", "clean_dist", "_date_only"],
+        ascending=[False, False, False, False, True, True],
+    ).iloc[0]
     default_day_idx = available_days.index(best_day_row["_date_only"])
 
     selected_day = st.selectbox(
@@ -834,6 +860,11 @@ with tab3:
         st.plotly_chart(fig_m, use_container_width=True, config=PLOTLY_CONFIG)
     with m_col2:
         st.markdown("##### Impacto Regulatorio Anualizado (CREG / UPME)")
+        exc_fmt = f"{fin_summary.excess_kwh_total:,.1f}".replace(",", "_").replace(".", ",").replace("_", ".")
+        st.info(
+            f"**Impacto financiero — Exceso anómalo y sobrecosto:**  \n"
+            f"**{exc_fmt} kWh / {_fmt_cop(fin_summary.sobrecosto_anomalias_cop)}**"
+        )
         st.metric("Meses sobre tope 173 kWh/apto", f"{fin_summary.months_over_subsistence} / {fin_summary.total_months}")
         st.metric("Pérdida de subsidio sobre exceso", _fmt_cop(fin_summary.perdida_subsidio_cop))
         st.metric("Sobrecosto total por anomalías", _fmt_cop(fin_summary.sobrecosto_anomalias_cop))
@@ -885,7 +916,7 @@ with tab4:
         v4.metric("🚫 FPR (Falsos Pos.)", f"{val_metrics.fpr * 100:.2f} %")
         v5.metric("📈 ROC-AUC", f"{val_metrics.roc_auc:.4f}")
     else:
-        st.info("El archivo cargado no contiene columna `is_injected_anomaly`. Selecciona el **Dataset Calibrado Barranquilla (365 días)** para ver las métricas de desempeño del detector en vivo.")
+        st.info("El archivo cargado no contiene columna `is_injected_anomaly`. Selecciona **Dataset Calibrado con Etiquetas (365 días)** para ver las métricas de desempeño del detector en vivo.")
 
     fig_det_sev = _render_detector_and_severity_figure(
         val_metrics=val_metrics,

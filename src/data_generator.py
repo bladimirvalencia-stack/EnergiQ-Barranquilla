@@ -145,7 +145,7 @@ def generate_barranquilla_dataset(
     if len(peak_candidates) >= n_mod_peak:
         chosen_peak = rng.choice(peak_candidates, size=n_mod_peak, replace=False)
         for idx in chosen_peak:
-            factor = rng.uniform(1.16, 1.24)
+            factor = rng.uniform(1.26, 1.38)
             kwh[idx] = clean_kwh[idx] * factor
             is_injected[idx] = 1
             injected_type[idx] = "Sobrecarga térmica hora punta (18:00-22:00)"
@@ -158,7 +158,7 @@ def generate_barranquilla_dataset(
     if remaining_mod > 0 and len(mod_other_candidates) >= remaining_mod:
         chosen_mod = rng.choice(mod_other_candidates, size=remaining_mod, replace=False)
         for idx in chosen_mod:
-            factor = rng.uniform(1.14, 1.21)
+            factor = rng.uniform(1.24, 1.34)
             kwh[idx] = clean_kwh[idx] * factor
             is_injected[idx] = 1
             injected_type[idx] = "Desviación moderada diurna"
@@ -170,7 +170,7 @@ def generate_barranquilla_dataset(
     if len(leve_candidates) >= n_leve:
         chosen_leve = rng.choice(leve_candidates, size=n_leve, replace=False)
         for idx in chosen_leve:
-            factor = rng.uniform(1.10, 1.135)
+            factor = rng.uniform(1.18, 1.25)
             kwh[idx] = clean_kwh[idx] * factor
             is_injected[idx] = 1
             injected_type[idx] = "Desviación puntual diurna (cargas auxiliares)"

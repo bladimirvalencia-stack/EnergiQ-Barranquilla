@@ -12,7 +12,7 @@ import pandas as pd
 
 
 CONSUMO_SUBSISTENCIA_KWH = 173.0
-DEFAULT_CU_COP = 950.0
+DEFAULT_CU_COP = 915.0
 
 STRATUM_CONFIG: Dict[int, Dict[str, float | str]] = {
     3: {
